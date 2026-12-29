@@ -1,8 +1,13 @@
 package com.cdn.handlers;
 
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.List;
+
 import com.cdn.cache.CacheService;
 import com.cdn.config.CdnConfig;
 import com.cdn.model.CachedResponse;
+import com.cdn.model.PendingClient;
+
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.*;
@@ -14,14 +19,27 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
 
     private final CacheService cacheService;
     private final CdnConfig config;
-
-    public CdnCacheHandler(CacheService cacheService, CdnConfig config) {
+    private final ConcurrentHashMap<String, List<PendingClient>> inFlightRequests;
+    public CdnCacheHandler(CacheService cacheService,
+                        CdnConfig config,
+                        ConcurrentHashMap<String, List<PendingClient>> inFlightRequests) {
         this.cacheService = cacheService;
         this.config = config;
+        this.inFlightRequests = inFlightRequests;
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) {
+        if (!request.decoderResult().isSuccess()) {
+            sendError(ctx, HttpResponseStatus.BAD_REQUEST);
+            return;
+        }
+
+        if (request.method() != HttpMethod.GET) {
+            sendError(ctx, HttpResponseStatus.METHOD_NOT_ALLOWED);
+            return;
+        }
+
         String uri = request.uri();
         boolean isKeepAlive = HttpUtil.isKeepAlive(request);
 
@@ -31,7 +49,8 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
             // ==========================================
             // CASE 1: CACHE HIT
             // ==========================================
-            ByteBuf body = cachedItem.getBodyData().retainedDuplicate();
+            // Do NOT call retainedDuplicate() again; CaffeineCache.get() already retained it for this response
+            ByteBuf body = cachedItem.getBodyData();
             FullHttpResponse response = new DefaultFullHttpResponse(
                     HttpVersion.HTTP_1_1,
                     HttpResponseStatus.OK,
@@ -48,7 +67,6 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
             } else {
                 ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
             }
-
         } else {
             // ==========================================
             // CASE 2: CACHE MISS (Asynchronous Origin Fetch)
@@ -57,28 +75,58 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
         }
     }
 
+    private void sendError(ChannelHandlerContext ctx, HttpResponseStatus status) {
+        if (!ctx.channel().isActive()) {
+            return;
+        }
+        FullHttpResponse error = new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1,
+                status
+        );
+        error.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
+        ctx.writeAndFlush(error).addListener(ChannelFutureListener.CLOSE);
+    }
+
     private void fetchFromOrigin(ChannelHandlerContext clientCtx, FullHttpRequest originalRequest, String uri, boolean isKeepAlive) {
-        
-        // Use the existing EventLoop thread from clientCtx to avoid thread context switches!
+        final boolean[] isLeader = {false};
+        PendingClient pending = new PendingClient(clientCtx, isKeepAlive);
+
+        inFlightRequests.compute(uri, (key, waiters) -> {
+            if (waiters == null) {
+                // First request for this URI -> become the leader
+                isLeader[0] = true;
+                List<PendingClient> list = new java.util.ArrayList<>();
+                list.add(pending);
+                return list;
+            }
+            // Another request is already fetching this URI -> coalesce!
+            waiters.add(pending);
+            return waiters;
+        });
+
+        if (!isLeader[0]) {
+            // Nothing else to do; the leader's OriginResponseHandler will flush our response
+            return;
+        }
+
+        // Only the leader reaches here and hits the origin
         Bootstrap b = new Bootstrap();
         b.group(clientCtx.channel().eventLoop())
-         .channel(NioSocketChannel.class)
-         .handler(new ChannelInitializer<SocketChannel>() {
-             @Override
-             protected void initChannel(SocketChannel ch) {
-                 ChannelPipeline p = ch.pipeline();
-                 p.addLast(new HttpClientCodec());
-                 p.addLast(new HttpObjectAggregator(10 * 1024 * 1024)); // 10MB limit
-                 p.addLast(new OriginResponseHandler(clientCtx, uri, cacheService, isKeepAlive));
-             }
-         });
+        .channel(NioSocketChannel.class)
+        .handler(new ChannelInitializer<SocketChannel>() {
+            @Override
+            protected void initChannel(SocketChannel ch) {
+                ChannelPipeline p = ch.pipeline();
+                p.addLast(new HttpClientCodec());
+                p.addLast(new HttpObjectAggregator(10 * 1024 * 1024));
+                p.addLast(new OriginResponseHandler(uri, cacheService, inFlightRequests));
+            }
+        });
 
-        // Connect asynchronously to Origin Server (e.g., localhost:9090)
         ChannelFuture future = b.connect(config.getOriginHost(), config.getOriginPort());
 
         future.addListener((ChannelFutureListener) f -> {
             if (f.isSuccess()) {
-                // Construct outgoing HTTP request to Origin Server
                 HttpRequest originReq = new DefaultFullHttpRequest(
                         HttpVersion.HTTP_1_1,
                         HttpMethod.GET,
@@ -86,16 +134,15 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
                 );
                 originReq.headers().set(HttpHeaderNames.HOST, config.getOriginHost());
                 originReq.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-
-                // Send request to origin
                 f.channel().writeAndFlush(originReq);
             } else {
-                // If origin is down, return 504 Gateway Timeout
-                FullHttpResponse error = new DefaultFullHttpResponse(
-                        HttpVersion.HTTP_1_1, 
-                        HttpResponseStatus.GATEWAY_TIMEOUT
-                );
-                clientCtx.writeAndFlush(error);
+                // Origin connection failed: remove from map and notify ALL waiting clients
+                List<PendingClient> waiters = inFlightRequests.remove(uri);
+                if (waiters != null) {
+                    for (PendingClient waiter : waiters) {
+                        sendError(waiter.ctx(), HttpResponseStatus.GATEWAY_TIMEOUT);
+                    }
+                }
             }
         });
     }

@@ -28,9 +28,12 @@ public class CdnServer {
 
         try {
             ServerBootstrap bootstrap = new ServerBootstrap();
+            java.util.concurrent.ConcurrentHashMap<String, java.util.List<com.cdn.model.PendingClient>> inFlightRequests =
+                    new java.util.concurrent.ConcurrentHashMap<>();
+
             bootstrap.group(bossGroup, workerGroup)
-                     .channel(NioServerSocketChannel.class)
-                     .childHandler(new CdnInitializer(cacheService, config))
+                    .channel(NioServerSocketChannel.class)
+                    .childHandler(new CdnInitializer(cacheService, config, inFlightRequests))
                      // SO_BACKLOG: Max length of queue for incoming connection requests
                      .option(ChannelOption.SO_BACKLOG, 1024)
                      // TCP_NODELAY: Disables Nagle's algorithm to lower latency for small packets

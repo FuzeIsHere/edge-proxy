@@ -34,18 +34,21 @@ public class CaffeineCache implements CacheService {
 
     @Override
     public CachedResponse get(String uri) {
-        return cache.getIfPresent(uri);
+        final CachedResponse[] result = new CachedResponse[1];
+        
+        cache.asMap().computeIfPresent(uri, (key, value) -> {
+            // Executed atomically under the bin lock: eviction cannot run right now
+            if (value.getBodyData().refCnt() > 0) {
+                result[0] = new CachedResponse(value.getBodyData(), value.getContentType());
+            }
+            return value; // keep the entry in the cache
+        });
+        
+        return result[0]; // Caller now owns a fresh retainedDuplicate() and MUST release it via Netty write
     }
 
     @Override
     public void put(String uri, CachedResponse response) {
-        // If an entry already exists under this key, remove it first to invoke removalListener 
-        // and release the old off-heap ByteBuf
-        CachedResponse oldEntry = cache.getIfPresent(uri);
-        if (oldEntry != null) {
-            cache.invalidate(uri);
-        }
-        
         cache.put(uri, response);
     }
 

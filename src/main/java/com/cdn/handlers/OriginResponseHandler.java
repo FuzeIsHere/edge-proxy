@@ -2,63 +2,89 @@ package com.cdn.handlers;
 
 import com.cdn.cache.CacheService;
 import com.cdn.model.CachedResponse;
+import com.cdn.model.PendingClient;
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.http.*;
 
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
 public class OriginResponseHandler extends SimpleChannelInboundHandler<FullHttpResponse> {
 
-    private final ChannelHandlerContext clientCtx;
     private final String cacheKey;
     private final CacheService cacheService;
-    private final boolean isKeepAlive;
+    private final ConcurrentHashMap<String, List<PendingClient>> inFlightRequests;
 
-    public OriginResponseHandler(ChannelHandlerContext clientCtx, 
-                                 String cacheKey, 
-                                 CacheService cacheService, 
-                                 boolean isKeepAlive) {
-        this.clientCtx = clientCtx;
+    public OriginResponseHandler(String cacheKey,
+                                 CacheService cacheService,
+                                 ConcurrentHashMap<String, List<PendingClient>> inFlightRequests) {
         this.cacheKey = cacheKey;
         this.cacheService = cacheService;
-        this.isKeepAlive = isKeepAlive;
+        this.inFlightRequests = inFlightRequests;
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext originCtx, FullHttpResponse originResponse) {
+        List<PendingClient> waiters;
+
         if (originResponse.status().equals(HttpResponseStatus.OK)) {
-            
             String contentType = originResponse.headers().get(HttpHeaderNames.CONTENT_TYPE, "application/octet-stream");
             ByteBuf body = originResponse.content();
 
-            // 1. Save response to in-memory Caffeine Cache
+            // 1. Populate the cache FIRST
             CachedResponse cachedEntry = new CachedResponse(body, contentType);
             cacheService.put(cacheKey, cachedEntry);
 
-            // 2. Prepare client response payload
-            ByteBuf clientBody = body.retainedDuplicate();
-            FullHttpResponse clientResponse = new DefaultFullHttpResponse(
-                    HttpVersion.HTTP_1_1,
-                    HttpResponseStatus.OK,
-                    clientBody
-            );
+            // 2. Atomically remove AND capture the final list (no concurrent adds possible after this)
+            waiters = inFlightRequests.remove(cacheKey);
 
-            clientResponse.headers().set(HttpHeaderNames.CONTENT_TYPE, contentType);
-            clientResponse.headers().set(HttpHeaderNames.CONTENT_LENGTH, clientBody.readableBytes());
-            clientResponse.headers().set("X-Cache-Status", "MISS-FETCHED");
+            // 3. Fan-out to every waiting client
+            if (waiters != null) {
+                for (int i = 0; i < waiters.size(); i++) {
+                    PendingClient waiter = waiters.get(i);
+                    if (!waiter.ctx().channel().isActive()) {
+                        continue;
+                    }
 
-            if (isKeepAlive) {
-                clientResponse.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
-                clientCtx.writeAndFlush(clientResponse);
-            } else {
-                clientCtx.writeAndFlush(clientResponse).addListener(io.netty.channel.ChannelFutureListener.CLOSE);
+                    ByteBuf clientBody = body.retainedDuplicate();
+                    FullHttpResponse clientResponse = new DefaultFullHttpResponse(
+                            HttpVersion.HTTP_1_1,
+                            HttpResponseStatus.OK,
+                            clientBody
+                    );
+
+                    clientResponse.headers().set(HttpHeaderNames.CONTENT_TYPE, contentType);
+                    clientResponse.headers().set(HttpHeaderNames.CONTENT_LENGTH, clientBody.readableBytes());
+                    clientResponse.headers().set("X-Cache-Status", i == 0 ? "MISS-FETCHED" : "HIT-COALESCED");
+
+                    if (waiter.isKeepAlive()) {
+                        clientResponse.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
+                        waiter.ctx().writeAndFlush(clientResponse);
+                    } else {
+                        waiter.ctx().writeAndFlush(clientResponse).addListener(ChannelFutureListener.CLOSE);
+                    }
+                }
             }
         } else {
-            // Forward non-200 responses directly without caching
-            clientCtx.writeAndFlush(originResponse.retainedDuplicate());
+            // Atomically remove for non-200 too
+            waiters = inFlightRequests.remove(cacheKey);
+            if (waiters != null) {
+                for (PendingClient waiter : waiters) {
+                    if (!waiter.ctx().channel().isActive()) {
+                        continue;
+                    }
+                    FullHttpResponse passThrough = originResponse.retainedDuplicate();
+                    if (!passThrough.headers().contains(HttpHeaderNames.CONTENT_LENGTH)) {
+                        passThrough.headers().set(HttpHeaderNames.CONTENT_LENGTH, passThrough.content().readableBytes());
+                    }
+                    waiter.ctx().writeAndFlush(passThrough).addListener(ChannelFutureListener.CLOSE);
+                }
+            }
         }
 
-        // Close connection to Origin Server
         originCtx.close();
     }
 
@@ -66,12 +92,20 @@ public class OriginResponseHandler extends SimpleChannelInboundHandler<FullHttpR
     public void exceptionCaught(ChannelHandlerContext originCtx, Throwable cause) {
         cause.printStackTrace();
         originCtx.close();
-        
-        // Return 502 Bad Gateway to the original client
-        FullHttpResponse errorResponse = new DefaultFullHttpResponse(
-                HttpVersion.HTTP_1_1, 
-                HttpResponseStatus.BAD_GATEWAY
-        );
-        clientCtx.writeAndFlush(errorResponse);
+
+        List<PendingClient> waiters = inFlightRequests.remove(cacheKey);
+        if (waiters != null) {
+            for (PendingClient waiter : waiters) {
+                if (!waiter.ctx().channel().isActive()) {
+                    continue;
+                }
+                FullHttpResponse errorResponse = new DefaultFullHttpResponse(
+                        HttpVersion.HTTP_1_1,
+                        HttpResponseStatus.BAD_GATEWAY
+                );
+                errorResponse.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0);
+                waiter.ctx().writeAndFlush(errorResponse).addListener(ChannelFutureListener.CLOSE);
+            }
+        }
     }
 }
