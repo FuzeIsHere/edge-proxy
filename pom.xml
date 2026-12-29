@@ -6,7 +6,8 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.cdn</groupId>
-    <artifactId>mini-cdn</artifactId>
+    <artifactId>edge-proxy</artifactId>
+    <name>EdgeProxy</name>
     <version>1.0-SNAPSHOT</version>
 
     <properties>
@@ -59,7 +60,7 @@
                 <artifactId>exec-maven-plugin</artifactId>
                 <version>3.1.0</version>
                 <configuration>
-                    <mainClass>com.cdn.MiniCdnApplication</mainClass>
+                    <mainClass>com.cdn.EdgeProxyApplication</mainClass>
                 </configuration>
             </plugin>
         </plugins>
