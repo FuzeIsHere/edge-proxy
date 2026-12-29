@@ -4,7 +4,7 @@ import java.io.InputStream;
 import java.util.Properties;
 
 /**
- * Global configuration settings for the MiniCDN Edge Server.
+ * Global configuration settings for the EdgeProxy Server.
  */
 public class CdnConfig {
 

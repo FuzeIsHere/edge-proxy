@@ -47,7 +47,7 @@ public class CdnServer {
 
             int port = config.getServerPort();
             System.out.println("==========================================");
-            System.out.println(" Starting MiniCDN Edge Node on Port " + port);
+            System.out.println(" Starting EdgeProxy Edge Node on Port " + port);
             System.out.println(" Forwarding MISS traffic to Origin: " + config.getOriginHost() + ":" + config.getOriginPort());
             System.out.println("==========================================");
 
@@ -59,7 +59,7 @@ public class CdnServer {
 
         } finally {
             // Gracefully release thread pool resources on shutdown
-            System.out.println("Shutting down MiniCDN server gracefully...");
+            System.out.println("Shutting down EdgeProxy server gracefully...");
             bossGroup.shutdownGracefully();
             workerGroup.shutdownGracefully();
         }

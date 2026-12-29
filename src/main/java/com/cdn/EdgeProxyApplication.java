@@ -23,7 +23,7 @@ public class EdgeProxyApplication {
             server.start();
 
         } catch (Exception e) {
-            System.err.println("Fatal error starting MiniCDN application: " + e.getMessage());
+            System.err.println("Fatal error starting EdgeProxy application: " + e.getMessage());
             e.printStackTrace();
             System.exit(1);
         }

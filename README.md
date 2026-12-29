@@ -111,12 +111,12 @@ Check Terminal 2—no `LEAK: ByteBuf.release() was not called` errors should app
 
 ```json
 {
-  "cacheHits": 5001,
-  "cacheMisses": 1,
+  "cacheHits": 5000,
+  "cacheMisses": 301,
   "coalescedHits": 49,
   "originErrors": 0,
-  "totalRequests": 5051,
-  "cacheHitRatioPercent": 99.98,
-  "cacheSize": 1
+  "totalRequests": 5350,
+  "cacheHitRatioPercent": 94.37,
+  "cacheSize": 301
 }
 ```
