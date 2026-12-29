@@ -2,6 +2,8 @@ package com.cdn.server;
 
 import com.cdn.cache.CacheService;
 import com.cdn.config.CdnConfig;
+import com.cdn.metrics.MetricsCollector;
+
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelOption;
@@ -13,10 +15,12 @@ public class CdnServer {
 
     private final CdnConfig config;
     private final CacheService cacheService;
+    private final MetricsCollector metrics;
 
-    public CdnServer(CdnConfig config, CacheService cacheService) {
+    public CdnServer(CdnConfig config, CacheService cacheService, MetricsCollector metrics) {
         this.config = config;
         this.cacheService = cacheService;
+        this.metrics = metrics;
     }
 
     public void start() throws InterruptedException {
@@ -33,7 +37,7 @@ public class CdnServer {
 
             bootstrap.group(bossGroup, workerGroup)
                     .channel(NioServerSocketChannel.class)
-                    .childHandler(new CdnInitializer(cacheService, config, inFlightRequests))
+                    .childHandler(new CdnInitializer(cacheService, config, inFlightRequests, metrics))
                      // SO_BACKLOG: Max length of queue for incoming connection requests
                      .option(ChannelOption.SO_BACKLOG, 1024)
                      // TCP_NODELAY: Disables Nagle's algorithm to lower latency for small packets

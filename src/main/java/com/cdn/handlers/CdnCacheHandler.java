@@ -5,6 +5,7 @@ import java.util.List;
 
 import com.cdn.cache.CacheService;
 import com.cdn.config.CdnConfig;
+import com.cdn.metrics.MetricsCollector;
 import com.cdn.model.CachedResponse;
 import com.cdn.model.PendingClient;
 
@@ -20,12 +21,15 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
     private final CacheService cacheService;
     private final CdnConfig config;
     private final ConcurrentHashMap<String, List<PendingClient>> inFlightRequests;
+    private final MetricsCollector metrics;
     public CdnCacheHandler(CacheService cacheService,
                         CdnConfig config,
-                        ConcurrentHashMap<String, List<PendingClient>> inFlightRequests) {
+                        ConcurrentHashMap<String, List<PendingClient>> inFlightRequests,
+                        MetricsCollector metrics) {
         this.cacheService = cacheService;
         this.config = config;
         this.inFlightRequests = inFlightRequests;
+        this.metrics = metrics;
     }
 
     @Override
@@ -43,12 +47,19 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
         String uri = request.uri();
         boolean isKeepAlive = HttpUtil.isKeepAlive(request);
 
+        // Serve live metrics endpoint before checking cache
+        if ("/__metrics".equals(uri)) {
+            sendMetrics(ctx, isKeepAlive);
+            return;
+        }
+
         CachedResponse cachedItem = cacheService.get(uri);
 
         if (cachedItem != null) {
             // ==========================================
             // CASE 1: CACHE HIT
             // ==========================================
+            metrics.recordCacheHit();
             // Do NOT call retainedDuplicate() again; CaffeineCache.get() already retained it for this response
             ByteBuf body = cachedItem.getBodyData();
             FullHttpResponse response = new DefaultFullHttpResponse(
@@ -72,6 +83,27 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
             // CASE 2: CACHE MISS (Asynchronous Origin Fetch)
             // ==========================================
             fetchFromOrigin(ctx, request, uri, isKeepAlive);
+        }
+    }
+
+    private void sendMetrics(ChannelHandlerContext ctx, boolean isKeepAlive) {
+        byte[] jsonBytes = metrics.toJson(cacheService.size()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ByteBuf body = io.netty.buffer.Unpooled.wrappedBuffer(jsonBytes);
+
+        FullHttpResponse response = new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1,
+                HttpResponseStatus.OK,
+                body
+        );
+        response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json");
+        response.headers().set(HttpHeaderNames.CONTENT_LENGTH, body.readableBytes());
+        response.headers().set("Access-Control-Allow-Origin", "*"); // lets a local HTML dashboard poll it
+
+        if (isKeepAlive) {
+            response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
+            ctx.writeAndFlush(response);
+        } else {
+            ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
         }
     }
 
@@ -119,7 +151,7 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
                 ChannelPipeline p = ch.pipeline();
                 p.addLast(new HttpClientCodec());
                 p.addLast(new HttpObjectAggregator(10 * 1024 * 1024));
-                p.addLast(new OriginResponseHandler(uri, cacheService, inFlightRequests));
+                p.addLast(new OriginResponseHandler(uri, cacheService, inFlightRequests, metrics));
             }
         });
 
@@ -143,6 +175,7 @@ public class CdnCacheHandler extends SimpleChannelInboundHandler<FullHttpRequest
                         sendError(waiter.ctx(), HttpResponseStatus.GATEWAY_TIMEOUT);
                     }
                 }
+                metrics.recordOriginError();
             }
         });
     }

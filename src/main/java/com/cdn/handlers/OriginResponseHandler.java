@@ -1,6 +1,7 @@
 package com.cdn.handlers;
 
 import com.cdn.cache.CacheService;
+import com.cdn.metrics.MetricsCollector;
 import com.cdn.model.CachedResponse;
 import com.cdn.model.PendingClient;
 import io.netty.buffer.ByteBuf;
@@ -17,13 +18,16 @@ public class OriginResponseHandler extends SimpleChannelInboundHandler<FullHttpR
     private final String cacheKey;
     private final CacheService cacheService;
     private final ConcurrentHashMap<String, List<PendingClient>> inFlightRequests;
+    private final MetricsCollector metrics;
 
     public OriginResponseHandler(String cacheKey,
                                  CacheService cacheService,
-                                 ConcurrentHashMap<String, List<PendingClient>> inFlightRequests) {
+                                 ConcurrentHashMap<String, List<PendingClient>> inFlightRequests,
+                                 MetricsCollector metrics) {
         this.cacheKey = cacheKey;
         this.cacheService = cacheService;
         this.inFlightRequests = inFlightRequests;
+        this.metrics = metrics;
     }
 
     @Override
@@ -48,7 +52,7 @@ public class OriginResponseHandler extends SimpleChannelInboundHandler<FullHttpR
                     if (!waiter.ctx().channel().isActive()) {
                         continue;
                     }
-
+                    
                     ByteBuf clientBody = body.retainedDuplicate();
                     FullHttpResponse clientResponse = new DefaultFullHttpResponse(
                             HttpVersion.HTTP_1_1,
@@ -59,12 +63,18 @@ public class OriginResponseHandler extends SimpleChannelInboundHandler<FullHttpR
                     clientResponse.headers().set(HttpHeaderNames.CONTENT_TYPE, contentType);
                     clientResponse.headers().set(HttpHeaderNames.CONTENT_LENGTH, clientBody.readableBytes());
                     clientResponse.headers().set("X-Cache-Status", i == 0 ? "MISS-FETCHED" : "HIT-COALESCED");
-
+                    
                     if (waiter.isKeepAlive()) {
                         clientResponse.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
                         waiter.ctx().writeAndFlush(clientResponse);
                     } else {
                         waiter.ctx().writeAndFlush(clientResponse).addListener(ChannelFutureListener.CLOSE);
+                    }
+
+                    if (i == 0) {
+                        metrics.recordCacheMiss();
+                    } else {
+                        metrics.recordCoalescedHit();
                     }
                 }
             }
@@ -92,6 +102,7 @@ public class OriginResponseHandler extends SimpleChannelInboundHandler<FullHttpR
     public void exceptionCaught(ChannelHandlerContext originCtx, Throwable cause) {
         cause.printStackTrace();
         originCtx.close();
+        metrics.recordOriginError();
 
         List<PendingClient> waiters = inFlightRequests.remove(cacheKey);
         if (waiters != null) {

@@ -1,11 +1,12 @@
 package com.cdn;
 
+import com.cdn.metrics.MetricsCollector;
 import com.cdn.cache.CacheService;
 import com.cdn.cache.CaffeineCache;
 import com.cdn.config.CdnConfig;
 import com.cdn.server.CdnServer;
 
-public class MiniCdnApplication {
+public class EdgeProxyApplication {
 
     public static void main(String[] args) {
         try {
@@ -14,9 +15,11 @@ public class MiniCdnApplication {
 
             // 2. Initialize in-memory Caffeine Cache engine
             CacheService cacheService = new CaffeineCache(config);
+            
+            MetricsCollector metrics = new MetricsCollector();
 
             // 3. Initialize and start Netty Server
-            CdnServer server = new CdnServer(config, cacheService);
+            CdnServer server = new CdnServer(config, cacheService, metrics);
             server.start();
 
         } catch (Exception e) {

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MiniCDN — Live Edge Metrics</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --border: #1f2a3d;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --green: #22c55e;
+      --blue: #38bdf8;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", monospace;
+      background: var(--bg);
+      color: var(--text);
+      padding: 28px;
+      line-height: 1.4;
+    }
+
+    .container { max-width: 1100px; margin: 0 auto; }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .title h1 { font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; }
+    .title p { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+
+    .controls { display: flex; align-items: center; gap: 10px; }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--red);
+    }
+    .dot.live {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    button {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--blue); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+
+    .card .label {
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .card .value {
+      font-size: 2rem;
+      font-weight: 700;
+      margin-top: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .card .sub {
+      color: var(--muted);
+      font-size: 0.78rem;
+      margin-top: 4px;
+    }
+
+    .c-green { color: var(--green); }
+    .c-blue { color: var(--blue); }
+    .c-amber { color: var(--amber); }
+    .c-red { color: var(--red); }
+    .c-purple { color: var(--purple); }
+
+    .panel-row {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 14px;
+    }
+
+    @media (max-width: 780px) {
+      .panel-row { grid-template-columns: 1fr; }
+    }
+
+    .ratio-bar-track {
+      width: 100%;
+      height: 14px;
+      background: #0d131d;
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+      margin: 14px 0 10px;
+      border: 1px solid var(--border);
+    }
+
+    .seg-hit { background: var(--green); transition: width 0.3s ease; }
+    .seg-coalesced { background: var(--purple); transition: width 0.3s ease; }
+    .seg-miss { background: var(--amber); transition: width 0.3s ease; }
+
+    .legend {
+      display: flex;
+      gap: 16px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+    canvas {
+      width: 100%;
+      height: 180px;
+      display: block;
+      margin-top: 10px;
+    }
+
+    footer {
+      margin-top: 16px;
+      color: var(--muted);
+      font-size: 0.78rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title">
+        <h1>MiniCDN Live Edge Metrics</h1>
+        <p>Polling <code id="endpoint-label">http://localhost:8080/__metrics</code> every 1s</p>
+      </div>
+      <div class="controls">
+        <div class="status-pill">
+          <span class="dot" id="status-dot"></span>
+          <span id="status-text">Connecting...</span>
+        </div>
+        <button id="toggle-btn">Pause</button>
+      </div>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <div class="label">Cache Hit Ratio</div>
+        <div class="value c-green" id="hit-ratio">0.00%</div>
+        <div class="sub">Includes coalesced hits</div>
+      </div>
+      <div class="card">
+        <div class="label">Live Throughput</div>
+        <div class="value c-blue" id="rps">0</div>
+        <div class="sub">req / sec</div>
+      </div>
+      <div class="card">
+        <div class="label">Total Requests</div>
+        <div class="value" id="total-requests">0</div>
+        <div class="sub">Cache size: <strong id="cache-size">0</strong> keys</div>
+      </div>
+      <div class="card">
+        <div class="label">Cache Hits</div>
+        <div class="value c-green" id="cache-hits">0</div>
+        <div class="sub">Served from off-heap memory</div>
+      </div>
+      <div class="card">
+        <div class="label">Coalesced Hits</div>
+        <div class="value c-purple" id="coalesced-hits">0</div>
+        <div class="sub">Prevented origin stampede</div>
+      </div>
+      <div class="card">
+        <div class="label">Cache Misses</div>
+        <div class="value c-amber" id="cache-misses">0</div>
+        <div class="sub">Errors: <strong class="c-red" id="origin-errors">0</strong></div>
+      </div>
+    </section>
+
+    <section class="panel-row">
+      <div class="card">
+        <div class="label">Requests / Sec (Last 60s)</div>
+        <canvas id="rps-chart" width="680" height="180"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="label">Traffic Breakdown</div>
+        <div class="ratio-bar-track">
+          <div class="seg-hit" id="bar-hit" style="width: 0%"></div>
+          <div class="seg-coalesced" id="bar-coalesced" style="width: 0%"></div>
+          <div class="seg-miss" id="bar-miss" style="width: 0%"></div>
+        </div>
+        <div class="legend">
+          <span><i class="swatch" style="background: var(--green)"></i> Hit (<span id="pct-hit">0%</span>)</span>
+          <span><i class="swatch" style="background: var(--purple)"></i> Coalesced (<span id="pct-coalesced">0%</span>)</span>
+          <span><i class="swatch" style="background: var(--amber)"></i> Miss (<span id="pct-miss">0%</span>)</span>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span id="last-updated">Last updated: —</span>
+      <span></span>
+    </footer>
+  </div>
+
+  <script>
+    const METRICS_URL = "http://localhost:8080/__metrics";
+    const MAX_POINTS = 60;
+
+    let paused = false;
+    let prevTotal = null;
+    const rpsHistory = [];
+
+    const $ = (id) => document.getElementById(id);
+
+    $("toggle-btn").addEventListener("click", () => {
+      paused = !paused;
+      $("toggle-btn").textContent = paused ? "Resume" : "Pause";
+    });
+
+    function fmt(n) {
+      return Number(n || 0).toLocaleString();
+    }
+
+    function drawChart() {
+      const canvas = $("rps-chart");
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      const pad = 26;
+
+      ctx.clearRect(0, 0, w, h);
+
+      const maxVal = Math.max(10, ...rpsHistory);
+
+      // Grid lines
+      ctx.strokeStyle = "#1f2a3d";
+      ctx.lineWidth = 1;
+      ctx.font = "11px monospace";
+      ctx.fillStyle = "#8b9bb4";
+
+      for (let i = 0; i <= 4; i++) {
+        const y = pad + ((h - pad * 1.5) * i) / 4;
+        ctx.beginPath();
+        ctx.moveTo(42, y);
+        ctx.lineTo(w - 10, y);
+        ctx.stroke();
+
+        const labelVal = Math.round(maxVal * (1 - i / 4));
+        ctx.fillText(labelVal.toString(), 4, y + 4);
+      }
+
+      if (rpsHistory.length < 2) return;
+
+      const stepX = (w - 52) / (MAX_POINTS - 1);
+
+      // Area fill
+      ctx.beginPath();
+      rpsHistory.forEach((val, idx) => {
+        const x = 42 + (MAX_POINTS - rpsHistory.length + idx) * stepX;
+        const y = pad + (1 - val / maxVal) * (h - pad * 1.5);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      const lastX = 42 + (MAX_POINTS - 1) * stepX;
+      const firstX = 42 + (MAX_POINTS - rpsHistory.length) * stepX;
+      const baseY = h - pad * 0.5;
+
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.lineTo(lastX, baseY);
+      ctx.lineTo(firstX, baseY);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+      ctx.fill();
+    }
+
+    async function poll() {
+      if (paused) return;
+      try {
+        const res = await fetch(METRICS_URL, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = await res.json();
+
+        const hits = d.cacheHits || 0;
+        const misses = d.cacheMisses || 0;
+        const coalesced = d.coalescedHits || 0;
+        const errors = d.originErrors || 0;
+        const total = d.totalRequests ?? (hits + misses + coalesced);
+        const ratio = d.cacheHitRatioPercent ?? (total ? ((hits + coalesced) / total) * 100 : 0);
+
+        const rps = prevTotal === null ? 0 : Math.max(0, total - prevTotal);
+        prevTotal = total;
+
+        rpsHistory.push(rps);
+        if (rpsHistory.length > MAX_POINTS) rpsHistory.shift();
+
+        $("status-dot").classList.add("live");
+        $("status-text").textContent = "Live";
+        $("hit-ratio").textContent = `${Number(ratio).toFixed(2)}%`;
+        $("rps").textContent = fmt(rps);
+        $("total-requests").textContent = fmt(total);
+        $("cache-hits").textContent = fmt(hits);
+        $("coalesced-hits").textContent = fmt(coalesced);
+        $("cache-misses").textContent = fmt(misses);
+        $("origin-errors").textContent = fmt(errors);
+        $("cache-size").textContent = fmt(d.cacheSize || 0);
+
+        const pHit = total ? (hits / total) * 100 : 0;
+        const pCoalesced = total ? (coalesced / total) * 100 : 0;
+        const pMiss = total ? (misses / total) * 100 : 0;
+
+        $("bar-hit").style.width = `${pHit}%`;
+        $("bar-coalesced").style.width = `${pCoalesced}%`;
+        $("bar-miss").style.width = `${pMiss}%`;
+
+        $("pct-hit").textContent = `${pHit.toFixed(1)}%`;
+        $("pct-coalesced").textContent = `${pCoalesced.toFixed(1)}%`;
+        $("pct-miss").textContent = `${pMiss.toFixed(1)}%`;
+
+        $("last-updated").textContent = `Last updated: ${new Date().toLocaleTimeString()}`;
+        drawChart();
+      } catch (err) {
+        $("status-dot").classList.remove("live");
+        $("status-text").textContent = "Offline";
+      }
+    }
+
+    poll();
+    setInterval(poll, 1000);
+  </script>
+</body>
+</html>
